@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Realistic House Simulation</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #000; }
+        canvas { display: block; }
+        #ui-container {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            pointer-events: none;
+            color: white;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+        }
+        h1 { margin: 0; font-size: 24px; font-weight: 300; letter-spacing: 2px; }
+        .controls-hint { font-size: 14px; opacity: 0.8; margin-top: 5px; }
+        #reset-btn {
+            position: absolute;
+            bottom: 30px;
+            right: 30px;
+            padding: 12px 24px;
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            color: white;
+            cursor: pointer;
+            backdrop-filter: blur(10px);
+            border-radius: 30px;
+            font-size: 14px;
+            transition: all 0.3s;
+            pointer-events: auto;
+            display: none;
+        }
+        #reset-btn:hover { background: rgba(255, 255, 255, 0.2); transform: scale(1.05); }
+        .label {
+            color: #ffffff;
+            font-family: 'Segoe UI', sans-serif;
+            padding: 4px 12px;
+            background: rgba(0, 0, 0, 0.6);
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: bold;
+            pointer-events: none;
+            border: 1px solid rgba(255,255,255,0.2);
+            white-space: nowrap;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.3);
+        }
+        #loading-screen {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: #111;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 1000;
+            color: white;
+            transition: opacity 1s;
+        }
+        .loader {
+            border: 2px solid #333;
+            border-top: 2px solid #fff;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+            margin-bottom: 20px;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+    <div id="loading-screen">
+        <div class="loader"></div>
+        <div>Generating Realistic Simulation...</div>
+    </div>
+
+    <div id="ui-container">
+        <h1>RESIDENTIAL SIMULATION</h1>
+        <div class="controls-hint">Click rooms to focus • Click characters to inspect • Drag to rotate</div>
+    </div>
+
+    <button id="reset-btn">RETURN TO OVERVIEW</button>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+
+        const config = {
+            houseSize: { width: 24, length: 16, height: 4 },
+            wallThickness: 0.3,
+            colors: {
+                floor: 0x8d6e63,
+                wallOuter: 0xf5f5f5,
+                wallInner: 0xe0e0e0,
+                grass: 0x4caf50,
+                sky: 0x87ceeb
+            }
+        };
+
+        let scene, camera, renderer, labelRenderer, controls, raycaster, mouse;
+        let house, characters = [], rooms = [];
+        let focusedTarget = null;
+        const clock = new THREE.Clock();
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xa0a0a0);
+            scene.fog = new THREE.Fog(0xa0a0a0, 50, 150);
+
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(25, 25, 25);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.body.appendChild(renderer.domElement);
+
+            labelRenderer = new CSS2DRenderer();
+            labelRenderer.setSize(window.innerWidth, window.innerHeight);
+            labelRenderer.domElement.style.position = 'absolute';
+            labelRenderer.domElement.style.top = '0px';
+            labelRenderer.domElement.style.pointerEvents = 'none';
+            document.body.appendChild(labelRenderer.domElement);
+
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.maxPolarAngle = Math.PI / 2.1;
+            controls.minDistance = 5;
+            controls.maxDistance = 60;
+            controls.target.set(0, 0, 0);
+
+            raycaster = new THREE.Raycaster();
+            mouse = new THREE.Vector2();
+
+            setupLights();
+            createEnvironment();
+            createHouse();
+            createCharacters();
+
+            window.addEventListener('resize', onWindowResize);
+            renderer.domElement.addEventListener('pointerdown', onPointerDown);
+            document.getElementById('reset-btn').addEventListener('click', resetCamera);
+
+            animate();
+
+            setTimeout(() => {
+                gsap.to('#loading-screen', { opacity: 0, duration: 1, onComplete: () => {
+                    document.getElementById('loading-screen').style.display = 'none';
+                }});
+            }, 1500);
+        }
+
+        function setupLights() {
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+
+            const sunLight = new THREE.DirectionalLight(0xffffff, 1.2);
+            sunLight.position.set(20, 40, 10);
+            sunLight.castShadow = true;
+            sunLight.shadow.camera.left = -30;
+            sunLight.shadow.camera.right = 30;
+            sunLight.shadow.camera.top = 30;
+            sunLight.shadow.camera.bottom = -30;
+            sunLight.shadow.mapSize.width = 2048;
+            sunLight.shadow.mapSize.height = 2048;
+            sunLight.shadow.camera.far = 100;
+            scene.add(sunLight);
+
+            const fillLight = new THREE.DirectionalLight(0xddeeff, 0.4);
+            fillLight.position.set(-20, 10, -20);
+            scene.add(fillLight);
+        }
+
+        function createEnvironment() {
+            const groundGeo = new THREE.PlaneGeometry(200, 200);
+            const groundMat = new THREE.MeshStandardMaterial({ color: 0x556644, roughness: 0.9 });
+            const ground = new THREE.Mesh(groundGeo, groundMat);
+            ground.rotation.x = -Math.PI / 2;
+            ground.receiveShadow = true;
+            scene.add(ground);
+
+            const grassGeo = new THREE.CircleGeometry(40, 32);
+            const grassMat = new THREE.MeshStandardMaterial({ color: 0x4caf50, roughness: 1 });
+            const grass = new THREE.Mesh(grassGeo, grassMat);
+            grass.rotation.x = -Math.PI / 2;
+            grass.position.y = 0.01;
+            grass.receiveShadow = true;
+            scene.add(grass);
+
+            for(let i = 0; i < 15; i++) {
+                createTree((Math.random() - 0.5) * 100, (Math.random() - 0.5) * 100);
+            }
+        }
+
+        function createTree(x, z) {
+            if (Math.abs(x) < 15 && Math.abs(z) < 15) return;
+            const tree = new THREE.Group();
+
+            const trunkGeo = new THREE.CylinderGeometry(0.2, 0.4, 4, 8);
+            const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4e342e });
+            const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+            trunk.position.y = 2;
+            trunk.castShadow = true;
+            tree.add(trunk);
+
+            const foliageGeo = new THREE.DodecahedronGeometry(2.5, 1);
+            const foliageMat = new THREE.MeshStandardMaterial({ color: 0x2e7d32 });
+            const foliage = new THREE.Mesh(foliageGeo, foliageMat);
+            foliage.position.y = 5;
+            foliage.castShadow = true;
+            tree.add(foliage);
+
+            tree.position.set(x, 0, z);
+            scene.add(tree);
+        }
+
+        function createHouse() {
+            house = new THREE.Group();
+            scene.add(house);
+
+            const floorGeo = new THREE.BoxGeometry(config.houseSize.width, 0.4, config.houseSize.length);
+            const floorMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 });
+            const floor = new THREE.Mesh(floorGeo, floorMat);
+            floor.position.y = 0.2;
+            floor.receiveShadow = true;
+            house.add(floor);
+
+            createRoom({ name: "Sigma's Bedroom", x: -8, z: 0, w: 8, l: 16, floorColor: 0xbc8f8f, furniture: 'bedroom' });
+            createRoom({ name: "Koli's Living Room", x: 0, z: 0, w: 8, l: 16, floorColor: 0xd2b48c, furniture: 'living' });
+            createRoom({ name: "Kamrul's Dining", x: 8, z: 0, w: 8, l: 16, floorColor: 0xbdc3c7, furniture: 'dining' });
+        }
+
+        function createRoom(opts) {
+            const room = new THREE.Group();
+            room.userData.isRoom = true;
+            room.userData.name = opts.name;
+            room.position.set(opts.x, 0, opts.z);
+
+            const innerFloorGeo = new THREE.PlaneGeometry(opts.w - 0.1, opts.l - 0.1);
+            const innerFloorMat = new THREE.MeshStandardMaterial({ color: opts.floorColor, roughness: 0.7 });
+            const innerFloor = new THREE.Mesh(innerFloorGeo, innerFloorMat);
+            innerFloor.rotation.x = -Math.PI / 2;
+            innerFloor.position.y = 0.41;
+            innerFloor.receiveShadow = true;
+            room.add(innerFloor);
+
+            const wallMat = new THREE.MeshStandardMaterial({ color: config.colors.wallOuter });
+            const h = config.houseSize.height;
+
+            const addWall = (px, pz, rw, rl) => {
+                const wall = new THREE.Mesh(new THREE.BoxGeometry(rw, h, rl), wallMat);
+                wall.position.set(px, h/2 + 0.4, pz);
+                wall.castShadow = true;
+                wall.receiveShadow = true;
+                room.add(wall);
+            };
+
+            const t = config.wallThickness;
+            addWall(-opts.w/2, 0, t, opts.l);
+            addWall(opts.w/2, 0, t, opts.l);
+            addWall(0, -opts.l/2, opts.w, t);
+            addWall(0, opts.l/2, opts.w, t);
+
+            if (opts.furniture === 'bedroom') setupBedroom(room);
+            if (opts.furniture === 'living') setupLivingRoom(room);
+            if (opts.furniture === 'dining') setupDiningRoom(room);
+
+            house.add(room);
+            rooms.push(room);
+        }
+
+        function setupBedroom(group) {
+            group.add(createBox(3, 1, 5, 0x5d4037, -1, 0.5, 2));
+            group.add(createBox(2.8, 0.5, 4.8, 0xfafafa, -1, 1.2, 2));
+            group.add(createBox(2, 0.1, 4, 0x3e2723, 2, 1.5, -4));
+            group.add(createBox(0.1, 1.5, 4, 0x3e2723, 1, 0.75, -4));
+            group.add(createBox(0.1, 1.5, 4, 0x3e2723, 3, 0.75, -4));
+            group.add(createBox(1.2, 0.8, 0.1, 0x111111, 2, 2, -4.5));
+        }
+
+        function setupLivingRoom(group) {
+            group.add(createBox(5, 1, 2, 0x2c3e50, 0, 0.9, -4));
+            group.add(createBox(5, 2, 0.5, 0x2c3e50, 0, 1.4, -5));
+            group.add(createBox(4, 0.8, 1, 0x34495e, 0, 0.8, 4));
+            group.add(createBox(3.5, 2, 0.1, 0x000000, 0, 2.2, 4.4));
+            group.add(createBox(2.5, 0.1, 1.5, 0xecf0f1, 0, 0.8, 0));
+        }
+
+        function setupDiningRoom(group) {
+            group.add(createBox(3, 0.2, 5, 0x7f8c8d, 0, 1.5, 0));
+            group.add(createBox(1.5, 1.5, 14, 0xffffff, 3.2, 1.15, 0));
+        }
+
+        function createBox(w, h, l, color, x, y, z) {
+            const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, l), new THREE.MeshStandardMaterial({ color, roughness: 0.8 }));
+            mesh.position.set(x, y, z);
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            return mesh;
+        }
+
+        function createCharacters() {
+            createHuman("SIGMA HUSSAIN", -8, 2, 0, 0x3498db);
+            createHuman("KOLI PLAYING WITH HER HUSBAND", -1, 1, 3, 0xe91e63);
+            createHuman("KOLI PLAYING WITH HER HUSBAND", 1, 1, 3, 0x2ecc71);
+            createHuman("KAMRUL PLAYING WITH HIS GIRLFRIEND", 7, 1, -2, 0xf1c40f);
+            createHuman("KAMRUL PLAYING WITH HIS GIRLFRIEND", 9, 1, -2, 0x9b59b6);
+        }
+
+        function createHuman(labelStr, x, y, z, color) {
+            const human = new THREE.Group();
+            human.userData.isCharacter = true;
+
+            const skinMat = new THREE.MeshStandardMaterial({ color: 0xffdbac });
+            const clothesMat = new THREE.MeshStandardMaterial({ color: color });
+
+            const torso = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.2, 0.3), clothesMat);
+            torso.position.y = 1.6;
+            torso.castShadow = true;
+            human.add(torso);
+
+            const head = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.45, 0.4), skinMat);
+            head.position.y = 2.45;
+            head.castShadow = true;
+            human.add(head);
+
+            const hair = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.2, 0.45), new THREE.MeshStandardMaterial({ color: 0x2c1e14 }));
+            hair.position.y = 2.6;
+            human.add(hair);
+
+            const legGeo = new THREE.BoxGeometry(0.25, 1, 0.25);
+            const lLeg = new THREE.Mesh(legGeo, clothesMat);
+            lLeg.position.set(-0.15, 0.5, 0);
+            human.add(lLeg);
+            const rLeg = new THREE.Mesh(legGeo, clothesMat);
+            rLeg.position.set(0.15, 0.5, 0);
+            human.add(rLeg);
+
+            const armGeo = new THREE.BoxGeometry(0.2, 1, 0.2);
+            const lArm = new THREE.Mesh(armGeo, skinMat);
+            lArm.position.set(-0.45, 1.6, 0);
+            human.add(lArm);
+            const rArm = new THREE.Mesh(armGeo, skinMat);
+            rArm.position.set(0.45, 1.6, 0);
+            human.add(rArm);
+
+            human.position.set(x, 0.4, z);
+            scene.add(human);
+            characters.push(human);
+
+            const div = document.createElement('div');
+            div.className = 'label';
+            div.textContent = labelStr;
+            const label = new CSS2DObject(div);
+            label.position.set(0, 3.2, 0);
+            human.add(label);
+        }
+
+        function onPointerDown(event) {
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(scene.children, true);
+
+            if (intersects.length > 0) {
+                let obj = intersects[0].object;
+                while (obj.parent && !obj.userData.isCharacter && !obj.userData.isRoom) {
+                    obj = obj.parent;
+                }
+
+                if (obj.userData.isCharacter) {
+                    focusTarget(obj, 4);
+                } else if (obj.userData.isRoom) {
+                    focusTarget(obj, 12);
+                }
+            }
+        }
+
+        function focusTarget(target, camDist) {
+            document.getElementById('reset-btn').style.display = 'block';
+            const targetPos = new THREE.Vector3();
+            target.getWorldPosition(targetPos);
+
+            gsap.to(controls.target, { x: targetPos.x, y: targetPos.y + 2, z: targetPos.z, duration: 1.2, ease: "power2.inOut" });
+            gsap.to(camera.position, { x: targetPos.x + camDist, y: camDist, z: targetPos.z + camDist, duration: 1.2, ease: "power2.inOut" });
+        }
+
+        function resetCamera() {
+            document.getElementById('reset-btn').style.display = 'none';
+            gsap.to(controls.target, { x: 0, y: 0, z: 0, duration: 1.5, ease: "power2.inOut" });
+            gsap.to(camera.position, { x: 25, y: 25, z: 25, duration: 1.5, ease: "power2.inOut" });
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            labelRenderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getElapsedTime();
+            characters.forEach((c, i) => {
+                c.position.y = 0.4 + Math.sin(delta * 2 + i) * 0.05;
+            });
+            controls.update();
+            renderer.render(scene, camera);
+            labelRenderer.render(scene, camera);
+        }
+
+        init();
+    </script>
+</body>
+</html>
